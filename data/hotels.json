@@ -1,0 +1,16 @@
+[
+    {
+        "hotel": "City Hotel",
+        "ville": "Lisbonne",
+        "lat": 38.72,
+        "lon": -9.14,
+        "nb_chambres": 226
+    },
+    {
+        "hotel": "Resort Hotel",
+        "ville": "Faro",
+        "lat": 37.02,
+        "lon": -7.93,
+        "nb_chambres": 187
+    }
+]
