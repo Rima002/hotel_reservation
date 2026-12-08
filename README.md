@@ -28,7 +28,7 @@ Le projet est une solution décisionnelle complète sur **Databricks / Delta Lak
 ### `hotels.json`
 - La valeur de `hotel` doit être **identique** à la colonne `hotel` du CSV, car elle sert de clé de jointure.
 - `lat` / `lon` sont envoyées à l'API météo (Lisbonne et Faro).
-- `nb_chambres` (City Hotel : 226, Resort Hotel : 187) a été **estimé avec `script.py`** : c'est le pic d'occupation observé, c'est-à-dire le nombre maximal de chambres occupées la même nuit par des réservations non annulées. Il sert au calcul du RevPAR.
+- `nb_chambres` (City Hotel : 226, Resort Hotel : 187) a été **estimé avec `scripts/script.py`** : c'est le pic d'occupation observé, c'est-à-dire le nombre maximal de chambres occupées la même nuit par des réservations non annulées. Il sert au calcul du RevPAR.
 
 ### Problèmes de qualité de la source principale
 - 31 994 lignes dupliquées et aucun identifiant de réservation.
@@ -44,34 +44,103 @@ Le projet est une solution décisionnelle complète sur **Databricks / Delta Lak
 
 ```
 projet/
-├── README.md
-├── script.py                          # Estimation du nombre de chambres (pic d'occupation)
-├── data/
-│   ├── hotel_bookings.csv             # Source principale (Kaggle)
-│   └── hotels.json                    # Référence des hôtels
-├── notebooks/
-│   ├── Préparation (à faire une seule fois).ipynb
-│   ├── 00_simulateur_reservations.ipynb
-│   ├── 01_ingestion_bronze.ipynb
-│   ├── 02_transformation_silver.ipynb
-│   ├── 03_aggregation_gold.ipynb
-│   └── 04_vues_dashboard.ipynb
-├── Rapport_Projet_Hotel_Groupe_Rima_Adam.pdf   # Rapport de synthèse
-├── Compte rendu projet.docx                     # Captures d'écran
-└── Projet— Ingénierie de Données et Décisionnel.pdf   # Énoncé
+├── README.md                                        # Ce fichier
+│
+├── data/                                            # Fichiers sources à déposer dans le volume raw_landing
+│   ├── hotel_bookings.csv                           # Source principale : 119 390 réservations (Kaggle)
+│   └── hotels.json                                  # Référence : ville, coordonnées, nb_chambres
+│
+├── notebooks/                                       # Notebooks Databricks, à importer dans le Workspace
+│   ├── Préparation (à faire une seule fois).ipynb   # Crée incoming/, copie l'historique (une seule exécution)
+│   ├── 00_simulateur_reservations.ipynb             # Génère des lots de nouvelles réservations (temps réel)
+│   ├── 01_ingestion_bronze.ipynb                    # Tâche Ingestion_Bronze du workflow
+│   ├── 02_transformation_silver.ipynb               # Tâche Transformation_Silver du workflow
+│   ├── 03_aggregation_gold.ipynb                    # Tâche Aggregation_Gold du workflow
+│   └── 04_vues_dashboard.ipynb                      # Vues SQL gold.v_* du dashboard
+│
+├── scripts/
+│   └── script.py                                    # Estimation de nb_chambres (pic d'occupation), en local
+│
+└── livrables/
+    ├── Rapport_Projet_Hotel_Groupe_Rima_Adam.pdf    # Rapport de synthèse
+    ├── Compte rendu projet.docx                     # Captures d'écran (Unity Catalog, workflow, modèle, dashboard)
+    └── Projet— Ingénierie de Données et Décisionnel.pdf   # Énoncé du projet
 ```
 
 ---
 
 ## 4. Architecture
 
+```mermaid
+flowchart LR
+    subgraph SRC["Sources"]
+        S1["hotel_bookings.csv<br/>(source principale)"]
+        S2["API Open-Meteo<br/>(source complémentaire)"]
+        S3["hotels.json<br/>(référence)"]
+        S4["Lots simulés<br/>reservations_*.csv"]
+    end
+
+    subgraph BRZ["🥉 BRONZE – données brutes"]
+        B1["bronze.reservations"]
+        B2["bronze.meteo"]
+        B3["bronze.hotels"]
+    end
+
+    subgraph SLV["🥈 SILVER – nettoyé + enrichi"]
+        V1["silver.reservations<br/>(+ météo du jour d'arrivée)"]
+        V2["silver.meteo"]
+        V3["silver.hotels"]
+    end
+
+    subgraph GLD["🥇 GOLD – schéma en étoile"]
+        F["fact_reservations"]
+        D1["dim_date"]
+        D2["dim_hotel"]
+        D3["dim_pays"]
+    end
+
+    subgraph BI["Restitution"]
+        VW["Vues SQL gold.v_*"]
+        DB["Dashboard_Hotel_Groupe_Rima_Adam"]
+    end
+
+    S1 -- "Auto Loader" --> B1
+    S4 -- "Auto Loader" --> B1
+    S2 -- "requests + pandas" --> B2
+    S3 -- "spark.read.json" --> B3
+
+    B1 --> V1
+    B2 --> V2
+    B3 --> V3
+    V2 -- "jointure hôtel + date" --> V1
+
+    V1 --> F
+    V1 --> D1
+    V1 --> D3
+    V3 --> D2
+    D1 --- F
+    D2 --- F
+    D3 --- F
+
+    F --> VW --> DB
 ```
- CSV réservations ─┐
- API Open-Meteo ───┤
- hotels.json ──────┼──► BRONZE ──► SILVER ──► GOLD ──► Vues SQL ──► Dashboard
- Lots simulés ─────┘    (brut)    (nettoyé +  (étoile)
-                                   enrichi)
-      └──── Workflow_Hotel_ETL_Groupe_Rima_Adam : tous les jours à 00:00 UTC ────┘
+
+**Orchestration :** `Workflow_Hotel_ETL_Groupe_Rima_Adam` enchaîne `Ingestion_Bronze` → `Transformation_Silver` → `Aggregation_Gold`, tous les jours à 00:00 UTC, avec une alerte e-mail en cas d'échec.
+
+> Le schéma ci-dessus est écrit en **Mermaid** : il s'affiche sous forme de diagramme sur GitHub, GitLab et dans l'aperçu Markdown de VS Code. Ailleurs, voici la version texte :
+
+```
+ SOURCES                 BRONZE                  SILVER                          GOLD                     BI
+ ───────                 ──────                  ──────                          ────                     ──
+ hotel_bookings.csv ─┐
+                     ├─► bronze.reservations ──► silver.reservations ────────┬─► fact_reservations ──► vues gold.v_*
+ lots simulés ───────┘   (Auto Loader)           (nettoyée + météo)          ├─► dim_date                   │
+                                                        ▲                    └─► dim_pays                   ▼
+ API Open-Meteo ─────►   bronze.meteo ─────────► silver.meteo                                           Dashboard
+                                                 (jointure sur hôtel + date d'arrivée)
+ hotels.json ────────►   bronze.hotels ────────► silver.hotels ──────────────► dim_hotel
+
+ Orchestration : Ingestion_Bronze ──► Transformation_Silver ──► Aggregation_Gold   (quotidien 00:00 UTC + alerte e-mail)
 ```
 
 | Besoin | Outil |
